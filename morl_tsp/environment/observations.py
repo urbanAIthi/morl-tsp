@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 from gymnasium import spaces
 
-from morl_tsp.config import MAX_NUM_BUS_PER_LANE_IN_OBS, MAX_NUM_LANES, MAX_NUM_PHASES
+from morl_tsp.config import MAX_NUM_BUS_PER_LANE_IN_OBS
 from morl_tsp.util.utils import clipped_min_max_normalization, cvar_tail_mean_per_group
 
 from .bus import Bus, BusStore
@@ -69,6 +69,8 @@ class EmptyObservationFunction(ObservationFunction):
     def _observation_len(self) -> int:
         """Return the observation length."""
         return 1
+
+
 class DefaultObservationFunction(ObservationFunction):
     """Default observation function for traffic signals."""
 
@@ -88,21 +90,21 @@ class DefaultObservationFunction(ObservationFunction):
         """Return the observation length."""
         n_obs = 0
         if self.add_phase_id:
-            n_obs += self.ts.num_phases
+            n_obs += self.ts.num_green_phases
         if self.add_min_green:
             n_obs += 1
         if self.add_phase_last_seen:
-            n_obs += MAX_NUM_PHASES
+            n_obs += self.ts.num_green_phases
         if self.add_density:
-            n_obs += MAX_NUM_LANES
+            n_obs += len(self.ts.intersection_mapper.ordered_lanes)
         if self.add_queue:
-            n_obs += MAX_NUM_LANES
+            n_obs += len(self.ts.intersection_mapper.ordered_lanes)
         if self.add_co2:
-            n_obs += MAX_NUM_LANES
+            n_obs += len(self.ts.intersection_mapper.ordered_lanes)
         if self.add_mean_delay:
-            n_obs += MAX_NUM_LANES
+            n_obs += len(self.ts.intersection_mapper.ordered_lanes)
         if self.add_cvar_delay:
-            n_obs += MAX_NUM_LANES    
+            n_obs += len(self.ts.intersection_mapper.ordered_lanes)
         if self.add_reward_weights_to_obs:
             n_obs += len(self.ts.reward_weights)
         n_obs = n_obs + self._time_of_day_obs_len
@@ -112,7 +114,10 @@ class DefaultObservationFunction(ObservationFunction):
     def _get_dict_obs(self) -> dict[str, list[float] | tuple[float,...] | float | int]:
         return_dict:dict[str, list[float] | tuple[float,...] | float | int] = {}
         if self.add_phase_id:
-            return_dict["phase_id"] = [1 if self.ts.current_phase == i else 0 for i in range(self.ts.num_phases)]
+            return_dict["phase_id"] = [
+                1 if self.ts.green_phase == i else 0
+                for i in range(self.ts.num_green_phases)
+            ]
         if self.add_min_green:
             return_dict["min_green"] = self.ts.phase_controller.can_change_phase()
         if self.add_phase_last_seen:
@@ -163,6 +168,7 @@ class DefaultObservationFunction(ObservationFunction):
             return self._time_of_day_simple
         elif self.time_of_day == "circular":
             return self._time_of_day_circular
+        raise ValueError(f"Unknown time_of_day {self.time_of_day!r}")
     @property
     def _time_of_day_obs_len(self)->int: # type: ignore
         if self.time_of_day is None:
@@ -185,7 +191,7 @@ class DefaultObservationFunction(ObservationFunction):
     @property
     def phase_last_seen_feat(self)->list[float]:
         '''Returns the phase last seen feature as a list of floats'''
-        return [self.ts.green_phase_last_seen.get(i, i)/300 for i in range(MAX_NUM_PHASES)]
+        return [value / 300 for value in self.ts.green_phase_last_seen_s]
 
     '''
     Equality obs
@@ -232,7 +238,7 @@ class ObservationFunctionPT(DefaultObservationFunction):
         self.n_buses_per_lane:  int         = n_buses_per_lane
         self.in_state_distance: float       = self.ts.state_range * in_state_distance_factor
         
-        self.lanes:             list[str]       = list(self.ts.intersection_mapper.fixed_order_lanes)
+        self.lanes:             list[str]       = list(self.ts.intersection_mapper.ordered_lanes)
         self.lane_set:          set[str]        = set(self.lanes)
         self.bus_obs_prefix:    dict[str,str]   = {lane: f"{lane}_bus" for lane in self.lanes}
         
@@ -376,4 +382,4 @@ class ObservationFunctionPT(DefaultObservationFunction):
     
     @property
     def _total_bus_obs_len(self)->int:
-        return len(self.ts.intersection_mapper.fixed_order_lanes) * self.n_observations_per_bus_total * self.n_buses_per_lane
+        return len(self.ts.intersection_mapper.ordered_lanes) * self.n_observations_per_bus_total * self.n_buses_per_lane

@@ -7,7 +7,6 @@ import warnings
 
 import yaml
 
-from morl_tsp import config
 from morl_tsp.experiment.hp_experiment import ParallelHPExperiments
 from morl_tsp.experiment.utils import resolve_hpt_base_config
 
@@ -21,7 +20,7 @@ warnings.filterwarnings(
 )
 
 parser = argparse.ArgumentParser(description="Run an experiment given a yaml file and the index of the experiment to run")
-parser.add_argument('--yaml_path', required=False, type=str, default=f"{config.ROOT_PATH}/morl_tsp/experiment/yaml/test_hpt.yaml", help='Path to the yaml file that contains the HP experiment configuration')
+parser.add_argument('--yaml_path', required=True, type=str, help='Path to the yaml file that contains the HP experiment configuration')
 
 args = parser.parse_args()
 

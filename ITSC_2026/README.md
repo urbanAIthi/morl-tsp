@@ -9,11 +9,13 @@ Run commands from the repository root.
 
 ## Rerun
 
-Install the environment once:
+Install the environment once, and `intersection_zoo` as described in the main README:
 
 ```bash
-uv sync
+uv sync --extra morl
 ```
+
+The paper used the original IntersectionZoo (`912d102`, pinned in commit `839500f`); we suggest the corrected one now.
 
 Optionally rerun hyperparameter tuning:
 

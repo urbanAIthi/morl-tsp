@@ -28,6 +28,7 @@ class TrafficSignalMetrics(ABC):
     env: SumoEnvironment
     sumo: Any
     id: str
+    bus_prefix: str
     lanes: list[str]
     state_range: int
     free_flow_time_per_lane: dict[str, float]
@@ -73,7 +74,7 @@ class TrafficSignalMetrics(ABC):
         lane_counts = Counter([t[2] for t in self.vids_in_state.values()])
         return {
             lane_id: 0 if lane_id not in lane_counts else lane_counts[lane_id] / self.max_q_in_state
-            for lane_id in self.intersection_mapper.fixed_order_lanes
+            for lane_id in self.intersection_mapper.ordered_lanes
         }
 
     def get_route_queue_lengths(self)->dict[str,float]:
@@ -92,7 +93,7 @@ class TrafficSignalMetrics(ABC):
         
         return {
             lane_id: 0 if lane_id not in lane_to_queue_len_norm else lane_to_queue_len_norm[lane_id]
-            for lane_id in self.intersection_mapper.fixed_order_lanes
+            for lane_id in self.intersection_mapper.ordered_lanes
         }
     
     def get_time_since_enter_state_per_route(self,
@@ -242,6 +243,25 @@ class TrafficSignalMetrics(ABC):
             "max":    max(delays, default=None),
             "mean":   sum(delays) / len(delays) if delays else None,
             "median": float(np.median(delays)) if delays else None,
+            "cvar_10": cvar_tail_mean(delays, 0.10) if delays else None,
+        }
+
+    def get_agg_delay_info_with_open(self,
+                                     by_vid: Literal["car", "bus"] | None = None
+                                     ) -> dict[str, int | float | None]:
+        '''Per-vehicle delay of the crossed vehicles plus the delay that vehicles still inside the state range have accrued
+        so far (a lower bound: right-censored at the current step). Teleported vehicles that vanished from the range are
+        already among the crossed ones (``_update_enter_time``), with their delay until the teleport.'''
+        def keep(vid: str) -> bool:
+            return by_vid is None or (self.bus_prefix in vid.lower()) == (by_vid.lower() == "bus")
+        now = float(self.env.sim_step)
+        pairs = [(vid, crossing_time) for vid, crossing_time in self.crossing_times.items() if keep(vid)]
+        pairs += [(vid, now - enter) for vid, enter in self.vid_enter_time.items() if keep(vid)]
+        delays = [max(0.0, crossing_time - self.free_flow_time_per_lane.get(self.vid_enter_lane.get(vid, ""), 0.0)) for vid, crossing_time in pairs]
+        return {
+            "max":    max(delays, default=None),
+            "mean":   sum(delays) / len(delays) if delays else None,
+            "cvar_10": cvar_tail_mean(delays, 0.10) if delays else None,
         }
 
     '''
@@ -269,12 +289,10 @@ class TrafficSignalMetrics(ABC):
         return sum(self.get_vehicle_emissions(vid) for vid in self.vids_in_state)
 
     def get_vehicle_emissions(self, vid: str) -> float:
-        if hasattr(self.env, "iz_emission_model") and "_" in vid:
-            try:
-                return self.get_iz_vehicle_emissions(vid)
-            except Exception:
-                pass
+        # IntersectionZoo vehicles ("human_<type>_..." or "rl_<type>_...") use its emission model, every other vehicle SUMO's CO2 model; one model per vehicle, never switched on an error
         try:
+            if hasattr(self.env, "iz_emission_model") and vid.split("_")[0] in ("human", "rl"):
+                return self.get_iz_vehicle_emissions(vid)
             return float(self.sumo.vehicle.getCO2Emission(vid))
         except Exception:
             return 0.0

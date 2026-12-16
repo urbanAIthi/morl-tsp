@@ -12,7 +12,6 @@ This module provides:
 
 import inspect
 import json
-import os
 import pickle
 import re
 import subprocess
@@ -98,14 +97,11 @@ class experiment(BaseExperiment):
         self.name_suffix = name_suffix
         self.hyperparameters = hyperparameters
         self.stable_baselines_model = stable_baselines_model
-        self.modded_add_xml_file_sufix = config.modded_add_xml_file_sufix
 
         self._set_global_random_seed()
 
         # Validation
-        assert "simulation" in self.sim_config or self.experiment_type == "intersection_zoo", "simulation must be in the sim_config unless experiment_type is set to intersection_zoo"
-        assert experiment_type is None or experiment_type == "intersection_zoo", "experiment_type must be None or should use intersection_zoo datasets"
-        assert "simulation" not in self.sim_config or self.sim_config["simulation"] in ["INGOLSTADT_TINY", "MULTIMODAL_SIMULATION_SMALL", "MULTIMODAL_SIMULATION", "TRENDS"], "simulation must be one of ['INGOLSTADT_TINY','MULTIMODAL_SIMULATION_SMALL','MULTIMODAL_SIMULATION','TRENDS']"
+        assert experiment_type == "intersection_zoo", "experiment_type must be intersection_zoo"
 
         # Set experiment name
         if "experiment_name" not in self.sim_config:
@@ -129,13 +125,9 @@ class experiment(BaseExperiment):
 
         self._add_defaults_to_sim_config()
 
-        # Setup scenarios or simulation files
-        if experiment_type == "intersection_zoo":
-            if "scenarios" not in self.sim_config:
-                self.sim_config["scenarios"] = self._init_intersection_zoo_scenarios()
-        else:
-            self.sim_dir_path = getattr(config, self.sim_config["simulation"])
-            self._add_sim_files_to_sim_config_dict()
+        # Setup scenarios
+        if "scenarios" not in self.sim_config:
+            self.sim_config["scenarios"] = self._init_intersection_zoo_scenarios()
 
         self._persist_experiment_config_snapshot()
         self._persist_generic_provenance()
@@ -178,48 +170,6 @@ class experiment(BaseExperiment):
             saved_path = model_path
         print(f"Saved final RL model to {saved_path}")
         return str(saved_path)
-
-    def _add_sim_files_to_sim_config_dict(self):
-        """
-        Adds paths to the simulation files to the sim_config dict
-
-        The simulation files are:#
-            - net file
-            - route files
-            - additional files
-            - config file
-        """
-
-        sim_files = os.listdir(self.sim_dir_path)
-
-        # net file
-        net_files = [s for s in sim_files if ".net.xml" in s]
-        assert len(net_files) > 0, "No net files found in the simulation folder."
-        assert len(net_files) == 1, "Multiple net files found in the simulation folder."
-        net_file = self.sim_dir_path + net_files[0]
-        if "net_file" not in self.sim_config:
-            self.sim_config["net_file"] = net_file
-
-        # route files
-        if "route_file" not in self.sim_config:
-            route_files = [self.sim_dir_path + s for s in sim_files if ".rou.xml" in s]
-            self.sim_config["route_file"] = route_files
-
-        # flow files
-        if "flow_file" not in self.sim_config:
-            flow_files = [self.sim_dir_path + s for s in sim_files if ".flow.xml" in s]
-            self.sim_config["flow_file"] = ",".join(flow_files)
-
-        # additional files
-        if "additional_files" not in self.sim_config:
-            additional_files = ",".join([self.sim_dir_path + s for s in sim_files if ".add.xml" in s and (s.replace(".add.xml", f"{self.modded_add_xml_file_sufix}.add.xml") not in sim_files or self.modded_add_xml_file_sufix in s)])
-            self.sim_config["additional_files"] = additional_files
-
-        # config file
-        config_file_path = self.sim_dir_path + "parameters.json"
-        if "config_file_path" not in self.sim_config:
-            self.sim_config["config_file_path"] = config_file_path
-
 
     def _build_experiment_snapshot(self) -> dict[str, object]:
         model_name: str
@@ -634,7 +584,7 @@ class eval_experiemnt(experiment):
 class parallel_experiments_yaml:
     def __init__(
         self,
-        yaml_path: str = config.ROOT_PATH + "/morl_tsp/experiment/yaml/PPO_experiment1.yaml",
+        yaml_path: str,
         path_to_py_file: str = config.ROOT_PATH + "/morl_tsp/experiment/run_experiment.py",
         index_list: list[int] | None = None,
         debug: bool = False,
@@ -658,7 +608,7 @@ class parallel_experiments_yaml:
     def _assert_yaml_experiment_config(self) -> None:
         d = self.yaml_experiment_input
         assert d["workers"] % d["n_parallel"] == 0, f"workers must be divisible by n_parallel ({d['workers']} % {d['n_parallel']} = {d['workers'] % d['n_parallel']} != 0)"
-        assert "experiment_type" not in self.yaml_experiment_input or self.yaml_experiment_input["experiment_type"] is None or self.yaml_experiment_input["experiment_type"] == "intersection_zoo", "experiment_type must be None or should use intersection_zoo datasets"
+        assert self.yaml_experiment_input.get("experiment_type") == "intersection_zoo", "experiment_type must be intersection_zoo"
 
     def _get_experiment_list(self) -> list[list[str]]:
         length = len(self.yaml_experiment_input["config_overwrite"])
@@ -711,10 +661,10 @@ The YAML file is composed of several keys, each defining different aspects of th
         Description: The name for the group of experiments to be run. This is used to group together related experiments for easier identification and management.
         Example: test_PPO_tiny
 
-    simulation (Required)
-        Type: Literal: INGOLSTADT_TINY,MULTIMODAL_SIMULATION_SMALL,MULTIMODAL_SIMULATION, TRENDS
-        Description: The name of the simulation folder within the morl_tsp/simulations directory. This specifies which simulation environment to use.
-        Example: INGOLSTADT_TINY
+    experiment_type (Required)
+        Type: Literal: intersection_zoo
+        Description: The scenarios are generated from IntersectionZoo intersections (iz_net_rel_paths).
+        Example: intersection_zoo
 
     stable_baselines_model (Required)
         Type: Literal: PPO,A2C,DQN

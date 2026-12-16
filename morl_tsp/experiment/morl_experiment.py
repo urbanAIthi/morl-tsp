@@ -284,7 +284,7 @@ class train_morl_experiment(experiment):
             if exc.name and exc.name.split(".")[0] == "morl_baselines":
                 raise ImportError(
                     "morl_baselines is required for train_morl_experiment. Install with: "
-                    "pip install morl-baselines mo-gymnasium"
+                    "uv sync --extra morl"
                 ) from exc
             raise
         ctor_kwargs = dict(self.morl_algorithm_kwargs)

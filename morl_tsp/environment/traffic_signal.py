@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
     from morl_tsp.environment.observations import ObservationFunctionPT
 
+
 if "SUMO_HOME" in os.environ:
     tools = os.path.join(os.environ["SUMO_HOME"], "tools")
     sys.path.append(tools)
@@ -61,6 +62,10 @@ class TrafficSignal(TrafficSignalMetrics):
     The default reward function is 'diff_waiting_time'. You can change the reward function by implementing a custom reward function and passing to the constructor of :py:class:`morl_tsp.environment.env.SumoEnvironment`.
     """
     
+    # Written by the environment on reset and step. Attribute reads fall through to the phase
+    # controller (__getattr__) but writes do not.
+    next_action_time: float
+
     def __init__(
         self,
         env : SumoEnvironment,
@@ -72,6 +77,7 @@ class TrafficSignal(TrafficSignalMetrics):
         max_green:      int,
         reward_weights: dict[str, float],
         reward_kwargs:  dict[str, dict[str,Any]],
+        shared_reward_penalties: dict[str, dict[str, Any]],
         reward_clip:    tuple[float,float],
         reward_scales: dict[str, tuple[float,float]],
         reward_norm_with_previous: bool,
@@ -96,29 +102,36 @@ class TrafficSignal(TrafficSignalMetrics):
         self.id             = tls_id
         self.env            = env
         self.sumo           = env.sumo #traci, documentation on the sumo website
-        self.last_reward    = None
+        self.last_reward: NDArray[np.float64] | None = None
         self.reward_weights = reward_weights
         self.reward_kwargs  = reward_kwargs
+        self.shared_reward_penalties = shared_reward_penalties
         self.reward_clip    = reward_clip
         self.reward_scales  = reward_scales
         self.reward_norm_with_previous = reward_norm_with_previous
         self.obs_kwargs     = obs_kwargs
+        self.bus_prefix     = self.env.bus_vid_prefix_lower
 
         self.state_range:  int = config.STATE_RANGE
         
         self.vids_in_state:dict[str,tuple[float,float,str]] = {}
 
         '''Phase controller related variables'''
-        self.phase_controller: BasePhaseController = phase_controller_class(self, delta_time, yellow_time, min_green, max_green) 
-        self._green_phase_last_seen: dict[int, float] = {}
+        self.phase_controller: BasePhaseController = phase_controller_class(self, delta_time, yellow_time, min_green, max_green)
+        # Every green phase counts as last seen at the start of the episode until it runs.
+        episode_start_s = float(self.env.sim_step)
+        self._green_phase_last_seen: dict[int, float] = {
+            phase_id: episode_start_s
+            for phase_id in range(int(self.phase_controller.num_green_phases))
+        }
 
         '''Lanes related variables'''
         self.intersection_mapper: IntersectionMapper = IntersectionMapper(self.id, 
                                                       self.sumo)
-        self.lanes = [lane for lane in self.intersection_mapper.fixed_order_lanes if "placeholder" not in lane]
+        self.lanes = list(self.intersection_mapper.ordered_lanes)
         
-        self.speed_limit_per_lane:      dict[str, float] = {lane:self.env.sumo.lane.getMaxSpeed(lane) if "empty_placeholder" not in lane else 0 for lane in self.intersection_mapper.fixed_order_lanes}
-        self.free_flow_time_per_lane:   dict[str, float] = {lane:self.state_range/speed_limit      if "empty_placeholder" not in lane else 0 for lane,speed_limit in self.speed_limit_per_lane.items()}
+        self.speed_limit_per_lane: dict[str, float] = {lane: self.env.sumo.lane.getMaxSpeed(lane) for lane in self.intersection_mapper.ordered_lanes}
+        self.free_flow_time_per_lane: dict[str, float] = {lane: self.state_range / speed_limit for lane, speed_limit in self.speed_limit_per_lane.items()}
 
         '''Observation related variables'''
         self.observation_fn: ObservationFunctionPT = self.env.observation(self, **self.obs_kwargs) # type: ignore
@@ -128,7 +141,16 @@ class TrafficSignal(TrafficSignalMetrics):
         self.action_space: spaces.Discrete[np.int64] = spaces.Discrete(self.phase_controller.num_green_phases)
 
         '''Initialize the reward related variables'''
-        self.rewards = Rewards(self, self.reward_weights, self.reward_kwargs, self.reward_clip, self.reward_norm_with_previous,self.reward_scales)
+        self.rewards = Rewards(
+            self,
+            self.reward_weights,
+            self.reward_kwargs,
+            self.reward_clip,
+            self.reward_norm_with_previous,
+            self.reward_scales,
+            self.shared_reward_penalties,
+        )
+
 
         '''Initialize IntersectionZoo metrics'''
         self.co2_emission_history: list[float] = []
@@ -164,7 +186,15 @@ class TrafficSignal(TrafficSignalMetrics):
 
         '''Lanes related variables'''
         self.intersection_mapper = IntersectionMapper(self.id,self.sumo)
-        self.lanes = [lane for lane in self.intersection_mapper.fixed_order_lanes if "placeholder" not in lane]
+        self.lanes = list(self.intersection_mapper.ordered_lanes)
+        self.speed_limit_per_lane = {
+            lane: self.env.sumo.lane.getMaxSpeed(lane)
+            for lane in self.intersection_mapper.ordered_lanes
+        }
+        self.free_flow_time_per_lane = {
+            lane: self.state_range / speed_limit
+            for lane, speed_limit in self.speed_limit_per_lane.items()
+        }
 
     '''
     Phase controller related properties and methods
@@ -178,7 +208,17 @@ class TrafficSignal(TrafficSignalMetrics):
     def green_phase_last_seen(self) -> dict[int, float]:
         """Returns a dictionary mapping green phase indices to the last simulation step they were active."""
         return {k:self.env.sim_step - v for k,v in self._green_phase_last_seen.items()}
-    
+
+    @property
+    def green_phase_last_seen_s(self) -> list[float]:
+        """Seconds since each green phase was last active, in phase order."""
+        last_seen = self.green_phase_last_seen
+        return [
+            float(last_seen.get(phase_id, 0.0))
+            for phase_id in range(int(self.num_green_phases))
+        ]
+
+
     def set_next_phase(self, new_phase: int) -> None:
         """Sets the next phase of the traffic signal.
 
@@ -201,9 +241,11 @@ class TrafficSignal(TrafficSignalMetrics):
         self.update_internals()
 
     def update_internals(self) ->None:
-        if self.env.sim_step % 1 == 0:
+        if self.env.collect_history and self.env.sim_step % 1 == 0:
             self.co2_emission_history.append(self.get_total_vehicle_emissions())
         self._green_phase_last_seen[self.current_phase] = self.env.sim_step
+
+
 
     '''
     Functions related to keeping an up to date list of vehicles that are within the reward range of the traffic light and are heading for the traffic light and their time of entrance
@@ -211,15 +253,15 @@ class TrafficSignal(TrafficSignalMetrics):
     def update_vehicle_dicts(self)->None:
         self.vehicle_tl_dict    = self._get_vehicle_dict()
         self.vids_in_state      = self._get_vids_in_state()
-        self.buses_in_state:dict[str, tuple[float,float,str,Bus]] = {vid: (distance,speed,in_lane,self.env.buses[vid]) for vid, (distance,speed,in_lane) in self.vids_in_state.items() if self.env.bus_vid_prefix.lower() in vid.lower() and vid in self.env.buses}
-        self.cars_in_state: dict[str, tuple[float,float,str]]     = {vid: (distance,speed,in_lane) for vid, (distance,speed,in_lane) in self.vids_in_state.items() if self.env.bus_vid_prefix.lower() not in vid.lower()}
+        self.buses_in_state:dict[str, tuple[float,float,str,Bus]] = {vid: (distance,speed,in_lane,self.env.buses[vid]) for vid, (distance,speed,in_lane) in self.vids_in_state.items() if self.bus_prefix in vid.lower() and vid in self.env.buses}
+        self.cars_in_state: dict[str, tuple[float,float,str]]     = {vid: (distance,speed,in_lane) for vid, (distance,speed,in_lane) in self.vids_in_state.items() if self.bus_prefix not in vid.lower()}
         self.lane_to_vids:  dict[str,list[str]] = self._get_lane_to_vids()
-        self.lane_to_vids_car:dict[str,list[str]] = {lane: [vid for vid in vids if self.env.bus_vid_prefix.lower() not in vid.lower()] for lane, vids in self.lane_to_vids.items()}
-        self.lane_to_vids_bus:dict[str,list[str]] = {lane: [vid for vid in vids if self.env.bus_vid_prefix.lower() in vid.lower()] for lane, vids in self.lane_to_vids.items()}
+        self.lane_to_vids_car:dict[str,list[str]] = {lane: [vid for vid in vids if self.bus_prefix not in vid.lower()] for lane, vids in self.lane_to_vids.items()}
+        self.lane_to_vids_bus:dict[str,list[str]] = {lane: [vid for vid in vids if self.bus_prefix in vid.lower()] for lane, vids in self.lane_to_vids.items()}
         self._update_enter_time()
         self.crossing_times:    dict[str, float] = self._get_crossing_time()
-        self.crossing_times_car:dict[str, float] = {vid:v for vid,v in self.crossing_times.items() if self.env.bus_vid_prefix.lower() not in vid.lower()}
-        self.crossing_times_bus:dict[str, float] = {vid:v for vid,v in self.crossing_times.items() if self.env.bus_vid_prefix.lower()     in vid.lower()}
+        self.crossing_times_car:dict[str, float] = {vid:v for vid,v in self.crossing_times.items() if self.bus_prefix not in vid.lower()}
+        self.crossing_times_bus:dict[str, float] = {vid:v for vid,v in self.crossing_times.items() if self.bus_prefix in vid.lower()}
         #get delays and ppd
         self.car_delays:        list[float] = self.get_all_delays(vids=list(self.cars_in_state.keys()))
         self.bus_delays:        list[float] = self.get_all_delays(vids=list(self.buses_in_state.keys()))
@@ -235,7 +277,7 @@ class TrafficSignal(TrafficSignalMetrics):
         '''
         return {vid: (tlsID, distance, self.intersection_mapper.get_in_lane_for_vehicle(vid))
                     for vid in self.env.vehicleIDList
-                    for tlsID, _, distance, _  in self.sumo.vehicle.getNextTLS(vid) if tlsID == self.id}
+                    for tlsID, _, distance, _  in self.sumo.vehicle.getNextTLS(vid) if tlsID == self.id and distance < self.state_range}
 
     def _get_vids_in_state(self)->dict[str, tuple[float,float,str]]:
         """
@@ -269,7 +311,7 @@ class TrafficSignal(TrafficSignalMetrics):
     def _get_lane_to_vids(self) -> dict[str, list[str]]:
         '''Returns a dictionary mapping lane ids to the list of vehicle ids in that lane - they are in the correct order'''
         return {lane: [vid for vid, (_, _, lane_id) in self.vids_in_state.items() if lane_id == lane] 
-                for lane in self.intersection_mapper.fixed_order_lanes} # if "placeholder" not in lane
+                for lane in self.intersection_mapper.ordered_lanes}
 
     '''
     RL related methods

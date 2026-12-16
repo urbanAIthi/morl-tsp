@@ -389,7 +389,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Run a MORL-TSP experiment YAML locally or submit it through a Slurm profile."
     )
     parser.add_argument("--yaml_path", required=True, type=Path)
-    parser.add_argument("--profile", default="slurm1_gpu1")
+    parser.add_argument("--profile", default="local")
     parser.add_argument("--config", default=DEFAULT_PROFILE_PATH, type=Path)
     parser.add_argument("--submit", action="store_true", default=True)
     parser.add_argument("--no-submit", action="store_false", dest="submit")

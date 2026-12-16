@@ -14,7 +14,7 @@ parser.add_argument(
     "--yaml_path",
     type=str,
     help="Path to the yaml file that contains the experiment configuration",
-    default=f"{config.ROOT_PATH}/morl_tsp/experiment/yaml/test1.yaml",
+    required=True,
 )
 parser.add_argument(
     "--logging_path",

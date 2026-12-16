@@ -12,4 +12,36 @@ authors:
     affiliation: "Technische Hochschule Ingolstadt"
 repository-code: "https://github.com/urbanAIthi/morl-tsp"
 license: "AGPL-3.0-or-later"
-date-released: "2026-05-29"
+version: "1.0.0"
+date-released: "2026-12-16"
+references:
+  - type: article
+    title: "IZ-TSP100: An Offline Dataset for Traffic Signal Control with Bus Priority at 100 IntersectionZoo Intersections"
+    authors:
+      - family-names: "Adam"
+        given-names: "Philip-Roman"
+      - family-names: "Gowda"
+        given-names: "Manas"
+      - family-names: "Horn"
+        given-names: "Alexander"
+      - family-names: "Schmidtner"
+        given-names: "Stefanie"
+    year: 2026
+    doi: "10.48550/arXiv.XXXX.XXXXX"
+    notes: "Dataset paper; arXiv identifier follows."
+  - type: data
+    title: "IZ-TSP100: An Offline Dataset for Traffic Signal Control with Bus Priority at 100 IntersectionZoo Intersections"
+    authors:
+      - family-names: "Adam"
+        given-names: "Philip-Roman"
+      - family-names: "Gowda"
+        given-names: "Manas"
+      - family-names: "Horn"
+        given-names: "Alexander"
+      - family-names: "Schmidtner"
+        given-names: "Stefanie"
+    publisher:
+      name: "Zenodo"
+    version: "1.0.0"
+    year: 2026
+    doi: "10.5281/zenodo.25012857"

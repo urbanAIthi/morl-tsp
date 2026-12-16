@@ -4,17 +4,15 @@
 import logging
 import math
 
-from morl_tsp.config import MAX_NUM_LANES
-
 logger = logging.getLogger(__name__)
 
 class IntersectionMapper:
     '''
     This class takes a sumo connection and a traffic signal id and computes the following:
-    1. Fixed ordered lanes (12 positions) based on canonical direction and lane index.
-    2. Unique incoming edge IDs (tls_in_edges) from the fixed ordered lanes.
+    1. All controlled vehicle lanes ordered by canonical direction and lane index.
+    2. Unique incoming edge IDs (tls_in_edges) from the ordered lanes.
     3. Mapping of each tls_in_edge to the set of possible out_edge IDs based on lane connection information.
-    4. Mapping of (in_edge, out_edge) to the list of lanes from the fixed_order_lanes that provide that connection.
+    4. Mapping of (in_edge, out_edge) to the ordered lanes that provide that connection.
     5. Mapping of (in_edge, out_edge) to the best lane (the one with the least connections).
     6. Given a vehicle id, determines which lane on the current ("from") edge provides a valid connection
          to the next ("to") edge in the vehicle's route.
@@ -29,16 +27,25 @@ class IntersectionMapper:
         """
         self.tls_id = tls_id
         self.sumo = sumo
+        self._lane_links: dict[str, tuple] = {}
+        self._vehicle_routes: dict[str, tuple[str, ...]] = {}
         # Get unique controlled lanes.
-        lanes:list[str] = list(set(self.sumo.trafficlight.getControlledLanes(self.tls_id)))
-        self.fixed_order_lanes, self.lane_angles, self.canonical_mapping = self._get_ordered_lanes(lanes)
+        lanes = list(set(self.sumo.trafficlight.getControlledLanes(self.tls_id)))
+        self.ordered_lanes, self.lane_angles, self.canonical_mapping = self._get_ordered_lanes(lanes)
         self.tls_in_edges = self._compute_tls_in_edges()
         self.tls_out_edges = self._compute_tls_out_edges()
-        # Compute mapping of (in_edge, out_edge) -> lane(s) from the fixed order list.
+        # Compute mapping of (in_edge, out_edge) -> lane(s) from the ordered list.
         self.in_out_lane_mapping = self._compute_in_out_lane_mapping()
         # Additional dict: map (in_edge, out_edge) -> best lane (with least connections)
         self.best_lane_mapping = self._compute_best_lane_mapping()
         self._missing_mapping_warned: set[tuple[str, str]] = set()
+
+    def _get_lane_links(self, lane_id: str) -> tuple:
+        links = self._lane_links.get(lane_id)
+        if links is None:
+            links = tuple(self.sumo.lane.getLinks(lane_id))
+            self._lane_links[lane_id] = links
+        return links
 
     @staticmethod
     def _lane_to_edge_id(lane_id: str) -> str:
@@ -76,22 +83,22 @@ class IntersectionMapper:
         return any(vtype in allowed for vtype in vehicle_types)
     
     def _get_ordered_lanes(self, 
-                          lanes:list) -> tuple[list[str],dict[str,float],dict[str,float]]:
+                          lanes:list) -> tuple[list[str],dict[str,float | None],dict[str,int | None]]:
         """
         1. Filter out lanes not used by vehicles.
-        2. Limit to at most 12 lanes.
-        3. Compute each lane’s angle from its shape (using the first two points).
-        4. Map each lane’s angle to the nearest canonical direction (0°, 90°, 180°, 270°).
-        5. Create a fixed-order list of 12 positions (filling with None if needed) where the order is:
-           - Sorted first by canonical direction and then by the numeric lane index.
+        2. Compute each lane’s angle from its shape (using the first two points).
+        3. Map each lane’s angle to the nearest canonical direction (0°, 90°, 180°, 270°).
+        4. Sort by canonical direction, numeric lane index, and lane ID.
         """
         # Filter out non-vehicle lanes.
         vehicle_lanes = [lane for lane in lanes if self._is_vehicle_lane(lane)]
-        # Limit to at most 12 lanes.
-        vehicle_lanes = vehicle_lanes[:MAX_NUM_LANES]
+        if not vehicle_lanes:
+            raise ValueError(
+                f"Traffic light {self.tls_id!r} has no controlled vehicle lanes."
+            )
     
         # Compute angles for each lane.
-        lane_angles = {}
+        lane_angles: dict[str, float | None] = {}
         for lane in vehicle_lanes:
             shape = self.sumo.lane.getShape(lane)
             if len(shape) >= 2:
@@ -103,9 +110,10 @@ class IntersectionMapper:
     
         # Map each lane’s angle to the nearest canonical direction.
         canonical_dirs = [0, 90, 180, 270]
-        canonical_mapping = {}
-        for lane, angle in lane_angles.items():
-            if angle is not None:
+        canonical_mapping: dict[str, int | None] = {}
+        for lane, lane_angle in lane_angles.items():
+            if lane_angle is not None:
+                angle = lane_angle
                 best_dir = min(canonical_dirs, key=lambda d: min(abs(angle - d), 360 - abs(angle - d)))
                 canonical_mapping[lane] = best_dir
             else:
@@ -116,29 +124,22 @@ class IntersectionMapper:
             canonical = canonical_mapping[lane]
             try:
                 lane_index = int(lane.split('_')[-1])
-            except Exception:
+            except ValueError:
                 lane_index = 0
-            return (canonical, lane_index)
+            return (canonical is None, canonical or 0, lane_index, lane)
     
         ordered_lanes:list[str] = sorted(vehicle_lanes, key=lane_sort_key)
-        # Create a fixed list with 12 positions (fill missing slots with "empty_placeholder").
-        fixed_list:list[str] = [f"empty_placeholder_{i}" for i in range(MAX_NUM_LANES)]
-        for i, lane in enumerate(ordered_lanes):
-            fixed_list[i] = lane
-    
-        return fixed_list, lane_angles, canonical_mapping
+        return ordered_lanes, lane_angles, canonical_mapping
     
     def _compute_tls_in_edges(self)->list[str]:
         """
-        Computes and returns a list of unique incoming edge IDs (tls_in_edges) from the fixed_order_lanes.
+        Computes and returns a list of unique incoming edge IDs from the ordered lanes.
         Assumes each lane ID is formatted as "edgeID_index".
         """
-        in_edges = list({
+        in_edges = sorted({
             self._lane_to_edge_id(lane)
-            for lane in self.fixed_order_lanes
-            if "empty_placeholder" not in lane
+            for lane in self.ordered_lanes
         })
-        assert in_edges, "No vehicle lanes found in fixed_order_lanes. Check _get_ordered_lanes() logic."
         return in_edges
     
     def _compute_tls_out_edges(self)->dict[str,list[str]]:
@@ -148,11 +149,13 @@ class IntersectionMapper:
         """
         out_edges_mapping = {}
         for in_edge in self.tls_in_edges:
-            lanes_on_in_edge = [lane for lane in self.fixed_order_lanes 
-                                 if "empty_placeholder" not in lane and self._lane_to_edge_id(lane) == in_edge]
+            lanes_on_in_edge = [
+                lane for lane in self.ordered_lanes
+                if self._lane_to_edge_id(lane) == in_edge
+            ]
             possible_out_edges = set()
             for lane in lanes_on_in_edge:
-                connections = self.sumo.lane.getLinks(lane)
+                connections = self._get_lane_links(lane)
                 for conn in connections:
                     if isinstance(conn, dict):
                         dest_lane = conn.get('to')
@@ -161,20 +164,18 @@ class IntersectionMapper:
                     if dest_lane:
                         out_edge = self._lane_to_edge_id(dest_lane)
                         possible_out_edges.add(out_edge)
-            out_edges_mapping[in_edge] = list(possible_out_edges)
+            out_edges_mapping[in_edge] = sorted(possible_out_edges)
         return out_edges_mapping
     
     def _compute_in_out_lane_mapping(self)->dict[tuple[str,str],list[str]]:
         """
         Computes a dictionary where each key is a tuple (in_edge, out_edge) and the value is a list
-        of lanes (from the fixed_order_lanes) that allow a vehicle to move from the in_edge to the out_edge.
+        of ordered lanes that allow a vehicle to move from the in_edge to the out_edge.
         """
-        mapping = {}
-        for lane in self.fixed_order_lanes:
-            if "empty_placeholder" in lane:
-                continue
+        mapping: dict[tuple[str, str], list[str]] = {}
+        for lane in self.ordered_lanes:
             in_edge = self._lane_to_edge_id(lane)
-            connections = self.sumo.lane.getLinks(lane)
+            connections = self._get_lane_links(lane)
             for conn in connections:
                 if isinstance(conn, dict):
                     dest_lane = conn.get('to')
@@ -196,7 +197,7 @@ class IntersectionMapper:
         """
         best_mapping = {}
         for key, lanes in self.in_out_lane_mapping.items():
-            best_lane = min(lanes, key=lambda lane: len(self.sumo.lane.getLinks(lane)))
+            best_lane = min(lanes, key=lambda lane: (len(self._get_lane_links(lane)), lane))
             best_mapping[key] = best_lane
         return best_mapping
 
@@ -222,7 +223,7 @@ class IntersectionMapper:
         Uses base edge ids so '#segment' suffixes do not break matching.
         """
         out_base = self._edge_base(out_edge)
-        for conn in self.sumo.lane.getLinks(lane_id):
+        for conn in self._get_lane_links(lane_id):
             if isinstance(conn, dict):
                 dest_lane = conn.get('to')
             else:
@@ -238,12 +239,13 @@ class IntersectionMapper:
         """
         Pick a robust fallback lane instead of raising. This keeps training
         running on networks where not all turn relations are represented in the
-        reduced lane set used for observations.
+        controlled lane set used for observations.
         """
         current_lane = ""
         try:
             current_lane = self.sumo.vehicle.getLaneID(vehicle_id)
-        except Exception:
+        except Exception as error:
+            logger.debug("getLaneID(%s) failed, using the route's lane: %s", vehicle_id, error)
             current_lane = ""
 
         if in_edge is None and current_lane:
@@ -251,19 +253,18 @@ class IntersectionMapper:
 
         if in_edge is not None:
             candidates = [
-                lane for lane in self.fixed_order_lanes
-                if "empty_placeholder" not in lane and self._lane_to_edge_id(lane) == in_edge
+                lane for lane in self.ordered_lanes
+                if self._lane_to_edge_id(lane) == in_edge
             ]
             if candidates:
                 if current_lane in candidates:
                     return current_lane
-                return min(candidates, key=lambda lane: len(self.sumo.lane.getLinks(lane)))
+                return min(candidates, key=lambda lane: (len(self._get_lane_links(lane)), lane))
 
-        if current_lane and "empty_placeholder" not in current_lane:
+        if current_lane:
             return current_lane
 
-        non_placeholder = [lane for lane in self.fixed_order_lanes if "empty_placeholder" not in lane]
-        return non_placeholder[0] if non_placeholder else self.fixed_order_lanes[0]
+        return self.ordered_lanes[0]
     
     def get_in_lane_for_vehicle(self, 
                                 vehicle_id:str)->str:
@@ -271,7 +272,10 @@ class IntersectionMapper:
         Given a vehicle id, determines which lane on the current ("from") edge provides a valid connection
         to the next ("to") edge in the vehicle's route.
         """
-        route_edges: list[str] = list(self.sumo.vehicle.getRoute(vehicle_id))
+        route_edges = self._vehicle_routes.get(vehicle_id)
+        if route_edges is None:
+            route_edges = tuple(self.sumo.vehicle.getRoute(vehicle_id))
+            self._vehicle_routes[vehicle_id] = route_edges
         if len(route_edges) < 2:
             return self._get_fallback_lane(vehicle_id)
 
@@ -287,9 +291,10 @@ class IntersectionMapper:
         # faithful instead of collapsing all lanes to the "best" lane.
         try:
             current_lane = self.sumo.vehicle.getLaneID(vehicle_id)
-        except Exception:
+        except Exception as error:
+            logger.debug("getLaneID(%s) failed, using the route's lane: %s", vehicle_id, error)
             current_lane = ""
-        if current_lane and "empty_placeholder" not in current_lane:
+        if current_lane:
             current_edge = self._lane_to_edge_id(current_lane)
             if (
                 self._edge_base(current_edge) == self._edge_base(in_edge)
@@ -311,38 +316,3 @@ class IntersectionMapper:
             )
             self._missing_mapping_warned.add(missing_key)
         return self._get_fallback_lane(vehicle_id, in_edge=in_edge)
-'''
-# Example usage:
-if __name__ == "__main__":
-    tls_id = "3050"  # Replace with your actual traffic light id.
-    mapper = IntersectionMapper(tls_id, traci)
-    
-    print("Fixed ordered lanes (12 positions):")
-    for i, lane in enumerate(mapper.fixed_order_lanes):
-        print(f"Slot {i}: {lane}")
-    
-    print("\nTLS In Edges:")
-    print(mapper.tls_in_edges)
-    
-    print("\nTLS Out Edges mapping (in_edge -> possible out_edges):")
-    for in_edge, out_edges in mapper.tls_out_edges.items():
-        print(f"{in_edge} -> {out_edges}")
-    
-    print("\nIn-Out Lane Mapping ((in_edge, out_edge) -> lanes):")
-    in_out_mapping = mapper.in_out_lane_mapping
-    for key, lanes in in_out_mapping.items():
-        print(f"{key}: {lanes}")
-    
-    print("\nBest Lane Mapping ((in_edge, out_edge) -> best lane):")
-    best_mapping = mapper.best_lane_mapping
-    for key, lane in best_mapping.items():
-        print(f"{key}: {lane}")
-    
-    # Example for mapping a vehicle's route to its connection lane.
-    vehicle_id = "63000_149"  # Replace with an actual vehicle id.
-    lane_for_route = mapper.get_in_lane_for_vehicle(vehicle_id)
-    if lane_for_route:
-        print(f"\nVehicle {vehicle_id} uses lane {lane_for_route} for the connection.")
-    else:
-        print(f"\nCould not determine the lane for vehicle {vehicle_id}.")'
-'''

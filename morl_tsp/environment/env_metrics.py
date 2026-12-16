@@ -28,6 +28,7 @@ class EnvMetrics(ABC):
     reward_fn: str | None
     tls_id: str
     trajectory: trajectory_type
+    collect_history: bool
 
     @property
     @abstractmethod
@@ -35,7 +36,7 @@ class EnvMetrics(ABC):
         pass
     
     def _compute_info(self) -> dict[str, Any]:
-        info = {"step": self.sim_step}
+        info: dict[str, Any] = {"step": self.sim_step}
         if self.add_system_info:
             info = info | self._get_system_info()
         if self.add_per_agent_info:
@@ -163,18 +164,19 @@ class EnvMetrics(ABC):
         )
         return numerical_info_dict
 
-    def get_episode_info(self) -> dict[str, float | int | list[float]]:
+    def get_episode_info(self) -> dict[str, Any]:
         """
         Returns an info dict containing route metadata and aggregated crossing times.
         """
-        episode_info: dict[str, float | int | list[float]] = {}
+        episode_info: dict[str, Any] = {}
         if self._route is not None: # type: ignore
             route_bits = self._route.split("/")[-1].split(".")[0].split("_") # type: ignore
             if len(route_bits) > 1:
                 episode_info["route_file"] = int(route_bits[1])
         episode_info["begin_time"] = self.begin_time
 
-        episode_info["co2"] = self.traffic_signals[self.tls_ids[0]].co2_emission
+        if self.collect_history:
+            episode_info["co2"] = self.traffic_signals[self.tls_ids[0]].co2_emission
 
         episode_info["cvar_crossing_times_10%"] = self.traffic_signals[self.tls_ids[0]].cvar_episode_crossing_times(alpha=0.1)
         episode_info["cvar_crossing_times_1%"] = self.traffic_signals[self.tls_ids[0]].cvar_episode_crossing_times(alpha=0.01)
@@ -190,6 +192,9 @@ class EnvMetrics(ABC):
         for k, v in self.traffic_signals[self.tls_ids[0]].get_agg_crossing_time_info(by_vid="bus").items():
             episode_info[f"Bus_crossing_time_{k}"] = float(v) if isinstance(v, Real) else float("nan")
 
+        for k, v in self.traffic_signals[self.tls_ids[0]].get_agg_crossing_time_info(by_vid=None).items():
+            episode_info[f"Overall_crossing_time_{k}"] = float(v) if isinstance(v, Real) else float("nan")
+
         # Per-vehicle delay = crossing_time - lane free_flow_time
         for k, v in self.traffic_signals[self.tls_ids[0]].get_agg_delay_info(by_vid="car").items():
             episode_info[f"Car_delay_{k}"] = float(v) if isinstance(v, Real) else float("nan")
@@ -197,18 +202,68 @@ class EnvMetrics(ABC):
         for k, v in self.traffic_signals[self.tls_ids[0]].get_agg_delay_info(by_vid="bus").items():
             episode_info[f"Bus_delay_{k}"] = float(v) if isinstance(v, Real) else float("nan")
 
+        for k, v in self.traffic_signals[self.tls_ids[0]].get_agg_delay_info(by_vid=None).items():
+            episode_info[f"Overall_delay_{k}"] = float(v) if isinstance(v, Real) else float("nan")
+
+        nonbus_tail_delays = list(
+            getattr(
+                self.traffic_signals[self.tls_ids[0]].rewards,
+                "nonbus_tail_delay_history",
+                [],
+            )
+        )
+        threshold = 120.0
+        episode_info["nonbus_tail_decision_fraction_above_120"] = (
+            sum(value > threshold for value in nonbus_tail_delays)
+            / len(nonbus_tail_delays)
+            if nonbus_tail_delays
+            else 0.0
+        )
+        episode_info["nonbus_tail_decision_mean_excess_above_120"] = (
+            sum(max(0.0, value - threshold) for value in nonbus_tail_delays)
+            / len(nonbus_tail_delays)
+            if nonbus_tail_delays
+            else 0.0
+        )
+
+        # Completion and teleports. A mean delay that improves while vehicles
+        # stop completing, or while SUMO teleports them out of a jam, is not an
+        # improvement - and the delay statistics above are computed over the
+        # vehicles that *did* cross, so they cannot show it. The environment
+        # already tracks teleports; it simply never reported them.
+        crossing_times = self.traffic_signals[self.tls_id].crossing_times
+        episode_info["completed_trips"] = float(len(crossing_times))
+        # Buses are identified by the bus vehicle-id prefix, as for Bus_crossing_time (IntersectionZoo bus ids carry "_42.", not "bus")
+        episode_info["completed_trips_bus"] = float(len(self.traffic_signals[self.tls_id].crossing_times_bus))
+        episode_info["completed_trips_car"] = float(len(self.traffic_signals[self.tls_id].crossing_times_car))
+        episode_info["teleported_vehicles"] = float(
+            len(getattr(self, "teleported_vehicle_ids", ()) or ())
+        )
+
+        # Teleports by cause, collisions, insertion (censoring.py), and delays that also count the vehicles still inside
+        # the state range at the end (right-censored at the end). Additive: every field above is unchanged.
+        accounting = getattr(self, "accounting", None)
+        if accounting is not None:
+            episode_info.update(accounting.episode_info(self.sumo))
+        signal = self.traffic_signals[self.tls_id]
+        episode_info["teleported_crossed"] = float(sum(1 for vid in (getattr(self, "teleported_vehicle_ids", ()) or ()) if vid in crossing_times))
+        episode_info["open_in_range_end"] = float(len(getattr(signal, "vid_enter_time", {})))
+        for group, by_vid in (("Car", "car"), ("Bus", "bus"), ("Overall", None)):
+            for k, v in signal.get_agg_delay_info_with_open(by_vid=by_vid).items():
+                episode_info[f"{group}_delay_with_open_{k}"] = float(v) if isinstance(v, Real) else float("nan")
+        standstill = getattr(self, "standstill", None)
+        if standstill is not None:
+            episode_info.update(standstill.episode_info())
+
         episode_info["Crossing_time_distrubution"] = list(self.traffic_signals[self.tls_id].crossing_times.values())
-        episode_info["Crossing_time_distrubution_car"] = [v for k,v in self.traffic_signals[self.tls_id].crossing_times.items() if "bus" not in k.lower()]
-        episode_info["Crossing_time_distrubution_bus"] = [v for k,v in self.traffic_signals[self.tls_id].crossing_times.items() if "bus" in k.lower()]
+        episode_info["Crossing_time_distrubution_car"] = list(self.traffic_signals[self.tls_id].crossing_times_car.values())
+        episode_info["Crossing_time_distrubution_bus"] = list(self.traffic_signals[self.tls_id].crossing_times_bus.values())
 
         # Controller-level stability metrics (true signal stats, not action proxies).
-        try:
-            stability_metrics = self.traffic_signals[self.tls_ids[0]].get_episode_stability_metrics()
-            for key, value in stability_metrics.items():
-                if isinstance(value, (int, float)):
-                    episode_info[key] = float(value)
-        except Exception:
-            pass
+        stability_metrics = self.traffic_signals[self.tls_ids[0]].get_episode_stability_metrics()
+        for key, value in stability_metrics.items():
+            if isinstance(value, (int, float)):
+                episode_info[key] = float(value)
 
         return episode_info
     

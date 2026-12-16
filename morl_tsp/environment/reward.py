@@ -20,6 +20,7 @@ class Rewards:
                  reward_clip:   tuple[float,float],
                  reward_norm_with_previous: bool,
                  reward_scales: dict[str, tuple[float,float]],
+                 shared_reward_penalties: dict[str, dict[str, Any]] | None = None,
                  ) -> None:
 
         self.ts = ts
@@ -29,7 +30,14 @@ class Rewards:
         self.min_clip, self.max_clip = reward_clip
         self.reward_norm_with_previous = reward_norm_with_previous
         self.reward_scales = reward_scales
+        # {"nonbus_tail_guardrail": {alpha, threshold, coefficient, scale}}: subtracted from every objective
+        self.shared_reward_penalties = {} if shared_reward_penalties is None else dict(shared_reward_penalties)
+        unknown = set(self.shared_reward_penalties) - {"nonbus_tail_guardrail"}
+        if unknown:
+            raise ValueError(f"Unknown shared reward penalties {sorted(unknown)}.")
         self.reward_history:list[tuple[float,...]] = []
+        self.nonbus_tail_delay_history: list[float] = []
+        self.last_reward_view: dict[str, Any] = {}
 
         self.previous_reward = 0.0
 
@@ -44,6 +52,7 @@ class Rewards:
             "delay_bus":            self._delay_bus,
             "mean_delay":           self._mean_delay,
             "mean_delay_car":       self._mean_delay_car,
+            "mean_delay_nonbus":    self._mean_delay_car,
             "mean_delay_bus":       self._mean_delay_bus,
 
             "mean_ppd":             self._mean_ppd,
@@ -73,18 +82,43 @@ class Rewards:
         Returns:
             float: The computed reward.
         """
-        scaled_rewards:dict[str, float] = {
-                name:(self.reward_fns[name](**self.reward_kwargs.get(name, {})) - self.reward_scales.get(name, (0.0, 1.0))[0])/(self.reward_scales.get(name, (0.0, 1.0))[1] - self.reward_scales.get(name, (0.0, 1.0))[0] + 1e-8)
-                for (name,_) in self.reward_weights.items()
+        raw_rewards = {
+            name: self.reward_fns[name](**self.reward_kwargs.get(name, {}))
+            for name in self.reward_weights
         }
-        weighted_rewards:list[float] = [
-                weight * scaled_rewards[name]
-                for name, weight in self.reward_weights.items()
-        ] 
-        self.reward_history.append(tuple(weighted_rewards))
-        rewards:NDArray[np.float64] = np.array(weighted_rewards, dtype=np.float64)
+        self.nonbus_tail_delay_history.append(
+            float(cvar_tail_mean(self.ts.car_delays, alpha=0.10))
+        )
+        normalized_rewards: dict[str, float] = {}
+        for name, raw_reward in raw_rewards.items():
+            minimum, maximum = self.reward_scales.get(name, (0.0, 1.0))
+            normalized_rewards[name] = (raw_reward - minimum) / (maximum - minimum + 1e-8)
 
+        shared_penalty = sum(
+            self._nonbus_tail_guardrail(**kwargs)
+            for kwargs in self.shared_reward_penalties.values()
+        )
+        penalized_rewards = {
+            name: normalized_rewards[name] - shared_penalty for name in self.reward_weights
+        }
+        weighted_rewards = [
+            weight * penalized_rewards[name]
+            for name, weight in self.reward_weights.items()
+        ]
+        rewards:NDArray[np.float64] = np.array(weighted_rewards, dtype=np.float64)
         np.clip(rewards, self.min_clip, self.max_clip, out=rewards)
+        names = list(self.reward_weights)
+        self.last_reward_view = {
+            "names": names,
+            "raw_objectives": [float(raw_rewards[name]) for name in names],
+            "normalized_objectives": [float(normalized_rewards[name]) for name in names],
+            "shared_penalty": float(shared_penalty),
+            "penalized_objectives": [float(penalized_rewards[name]) for name in names],
+            "objective_weights": [float(self.reward_weights[name]) for name in names],
+            "weighted_before_clip": [float(value) for value in weighted_rewards],
+            "final_clipped": [float(value) for value in rewards],
+        }
+        self.reward_history.append(tuple(float(reward) for reward in rewards))
 
         return rewards
 
@@ -282,6 +316,18 @@ class Rewards:
         nonbus_tail_delay = cvar_tail_mean(self.ts.car_delays, alpha=alpha)
         excess_delay = max(0.0, float(nonbus_tail_delay) - float(threshold))
         return float(penalty) * excess_delay
+
+    def _nonbus_tail_guardrail(
+        self,
+        alpha: float,
+        threshold: float,
+        coefficient: float,
+        scale: float,
+    ) -> float:
+        """Tail penalty in normalized reward units, shared by all objectives."""
+        nonbus_tail_delay = cvar_tail_mean(self.ts.car_delays, alpha=float(alpha))
+        excess_delay = max(0.0, float(nonbus_tail_delay) - float(threshold))
+        return float(coefficient) * excess_delay / float(scale)
 
     def _consume_infeasible_action_penalty_flag(self) -> bool:
         controller = getattr(self.ts, "phase_controller", None)

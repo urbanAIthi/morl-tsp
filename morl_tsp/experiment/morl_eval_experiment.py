@@ -754,8 +754,6 @@ class morl_eval_experiment(experiment):
         with self._temporary_sim_config(flow_sim_config):
             if self.experiment_type == "intersection_zoo" and "scenarios" not in self.sim_config:
                 self.sim_config["scenarios"] = self._init_intersection_zoo_scenarios()
-            elif self.experiment_type != "intersection_zoo":
-                self._add_sim_files_to_sim_config_dict()
 
             env_input = self._get_env_inputs()
             env_input["eval_mode"] = True

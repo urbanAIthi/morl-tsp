@@ -7,6 +7,15 @@ This repository contains the code and configuration files for the ITSC 2026 pape
 > **Preference-Conditioned Multi-Objective Reinforcement Learning for Runtime-Tunable Transit Signal Priority**  
 > Philip-Roman Adam and Stefanie Schmidtner
 
+Commit `839500f` is the version of this paper. The current commit also simulates the episodes of the IZ-TSP100
+dataset ([10.5281/zenodo.25012857](https://doi.org/10.5281/zenodo.25012857)) of the paper:
+
+> **IZ-TSP100: An Offline Dataset for Traffic Signal Control with Bus Priority at 100 IntersectionZoo Intersections**  
+> Philip-Roman Adam, Manas Gowda, Alexander Horn and Stefanie Schmidtner  
+> arXiv: [10.48550/arXiv.XXXX.XXXXX](https://doi.org/10.48550/arXiv.XXXX.XXXXX)
+
+The code of the dataset is in `IZ_TSP100/` (see `IZ_TSP100/README.md`) and works with [iz-tsp100](https://github.com/urbanAIthi/iz-tsp100).
+
 The project studies single-intersection transit signal priority as a constrained phase-selection problem. Instead of training one controller for one fixed bus-priority setting, it trains a preference-conditioned MORL policy `pi(a | s, w)` that can be tuned at evaluation time with a runtime preference weight `w_bus`. The resulting policy trades off bus delay against all-vehicle and non-bus delay without retraining.
 
 ## What is included
@@ -14,66 +23,54 @@ The project studies single-intersection transit signal priority as a constrained
 - **TSP environment wrappers** for IntersectionZoo-derived SUMO intersections, including constrained phase requests, bus-state extraction, bus-prevalence augmentation, and timetable-based bus insertion.
 - **Controllers and baselines** for fixed-time control, a rule-based green-extension / early-green TSP overlay, fixed-weight PPO specialists, and the preference-conditioned MORL controller.
 - **Paper experiment configs** for training, evaluation, hyperparameter tuning, distribution-shift evaluation, and generation of the reported figures and tables.
-- **Reproducibility metadata** for the SUMO version, pinned IntersectionZoo submodule revision, third-party licenses, and intentionally excluded generated artifacts.
+- **Reproducibility metadata** for the SUMO version, third-party licenses, and intentionally excluded generated artifacts.
 
 ## Setup
 
 ```bash
-uv sync
+uv sync                  # simulation, evaluation and replay
+uv sync --extra morl     # also MORL training (morl-baselines)
 ```
 
-The core Python dependencies install with `uv sync`. The ITSC experiments also require the installable `intersection_zoo` Python package and the dataset snapshot used by the paper; install that dependency separately as described below.
-
-## Cloning With Submodules
-
-This repository uses IntersectionZoo as a pinned Git submodule at:
-
-```text
-third_party/IntersectionZoo/
-```
-
-Clone with submodules:
-
-```bash
-git clone --recurse-submodules https://github.com/urbanAIthi/morl-tsp.git
-cd morl-tsp
-```
-
-If the repository was cloned without submodules, initialize them with:
-
-```bash
-git submodule update --init --recursive
-```
-
-The upstream IntersectionZoo revision referenced for the paper is pinned in the submodule. Do not replace it with a floating branch if you want to preserve the recorded provenance.
-
-All reported results use SUMO v1.25.0. The released repository includes upstream IntersectionZoo revision `912d102` as a pinned Git submodule for provenance and license preservation.
+Python 3.12 or 3.13 (SUMO 1.25.0 has no `libsumo` for 3.14); `uv.lock` holds the tested versions. The `intersection_zoo`
+package is installed separately as described below.
 
 ## IntersectionZoo Runtime Dependency
 
-The experiment runner imports the package namespace `intersection_zoo` and expects the paper dataset snapshot to contain networks such as:
-
-```text
-dataset/chicago/2412/net.net.xml
-dataset/los-angeles/2114/net.net.xml
-dataset/new-york-city/10802/net.net.xml
-```
-
-The pinned upstream submodule is not the installable Python package used by the experiment code and does not contain all paper networks. Install the compatible `intersection_zoo` package and dataset snapshot separately, then point this repository to it:
+The environment imports the package `intersection_zoo` with the corrected demand generator and the bus timetables.
+It is the `IntersectionZoo/` directory of [iz-tsp100](https://github.com/urbanAIthi/iz-tsp100), which also holds the
+networks of the 100 intersections of the IZ-TSP100 dataset:
 
 ```bash
-git clone <INTERSECTION_ZOO_PACKAGE_REPO_URL> ../intersection_zoo
-uv pip install -e ../intersection_zoo
-export INTERSECTION_ZOO_ROOT_PATH="$(pwd)/../intersection_zoo"
+git clone https://github.com/urbanAIthi/iz-tsp100.git ../iz-tsp100
+uv pip install -e ../iz-tsp100/IntersectionZoo
 ```
 
-If your local checkout is elsewhere, set:
+Networks of other intersections come from the IntersectionZoo download. Set `INTERSECTION_ZOO_DATA_PATH` to the
+directory that contains the city folders if it is not `dataset/` inside that package.
+
+The ITSC 2026 results were produced with SUMO 1.25.0 and the original IntersectionZoo at revision `912d102`
+(commit `839500f` of this repository pins it as a submodule). The original demand generator schedules more vehicles
+than many signals can serve, and many of them never enter the network. We therefore suggest running the ITSC code,
+like everything else here, with the corrected IntersectionZoo of iz-tsp100 (`IntersectionZoo/CHANGES.md` there
+lists the corrections).
+
+## IZ-TSP100 Dataset
+
+`IZ_TSP100/` holds the code of the dataset: the logger that writes its tables (`IZ_TSP100/src/dataset/`) and the
+replay of its episodes (`IZ_TSP100/src/replay.py`). The episodes come from fixed time, rule-based TSP, max pressure,
+MP-TSP and the per-intersection MORL policies at a 0.5 s step. With the unpacked dataset in `iz_tsp100/`:
 
 ```bash
-export INTERSECTION_ZOO_ROOT_PATH=/path/to/intersection_zoo
+python -m IZ_TSP100.src.replay iz_tsp100 out/ --site atlanta/140 --arm mp_tsp_sp0p5 --route 6611
+python -m IZ_TSP100.src.replay iz_tsp100 out/ --site atlanta/140 --arm morlNg975_s5611 --route 6611 --weights 0.4 0.8
 ```
 
-That path must contain both the importable `intersection_zoo/` package and the `dataset/` directory.
+`scripts/check_replay.py` of iz-tsp100 compares the output with the released records.
+
+To re-run the ITSC 2026 paper exactly, use commit `839500f`. Later commits serve the dataset: the environment keeps
+the ITSC interface but differs in details, for example the observation is sized by the lanes and phases of the
+intersection.
 
 ## Experiment Pipeline
 
@@ -97,7 +94,7 @@ ITSC_2026/models/ppo
 ITSC_2026/results/evaluations
 ITSC_2026/results/figures
 ITSC_2026/results/tables
-
+```
 
 ## Citation
 
@@ -114,12 +111,36 @@ If you use this code, please cite our ITSC 2026 paper:
 }
 ```
 
+If you use the IZ-TSP100 code or data, please also cite the dataset paper and the dataset:
+
+```bibtex
+@misc{adam2026iztsp100,
+  author        = {Adam, Philip-Roman and Gowda, Manas and Horn, Alexander and Schmidtner, Stefanie},
+  title         = {{IZ-TSP100}: An Offline Dataset for Traffic Signal Control with Bus Priority at 100
+                   {IntersectionZoo} Intersections},
+  year          = {2026},
+  eprint        = {XXXX.XXXXX},
+  archivePrefix = {arXiv},
+  doi           = {10.48550/arXiv.XXXX.XXXXX}
+}
+
+@misc{adam2026iztsp100data,
+  title     = {{IZ-TSP100}: An Offline Dataset for Traffic Signal Control with Bus Priority at 100
+               {IntersectionZoo} Intersections},
+  author    = {Adam, Philip-Roman and Gowda, Manas and Horn, Alexander and Schmidtner, Stefanie},
+  publisher = {Zenodo},
+  version   = {1.0.0},
+  year      = {2026},
+  doi       = {10.5281/zenodo.25012857}
+}
+```
+
 ## License
 
 This repository is licensed under the GNU Affero General Public License v3.0 or later, except where otherwise noted.
 
 The repository contains code copied or adapted from SUMO-RL, which is MIT-licensed. The preserved SUMO-RL license text is available in `LICENSES/MIT-SUMO-RL.txt`. The adapted code is based on SUMO-RL commit `596b7c63c6d98e2a38785146b75f40ed0f7f456e`.
 
-IntersectionZoo is included as a pinned Git submodule for reproducibility and remains MIT-licensed. The preserved IntersectionZoo license text is available in `LICENSES/MIT-INTERSECTIONZOO.txt`.
+IntersectionZoo is an external dependency (the corrected version of iz-tsp100) and remains MIT-licensed. The preserved IntersectionZoo license text is available in `LICENSES/MIT-INTERSECTIONZOO.txt`.
 
 See `THIRD_PARTY_NOTICES.md` for third-party license details.

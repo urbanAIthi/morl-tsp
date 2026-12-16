@@ -31,7 +31,13 @@ import wandb.sdk
 
 # Lazy imports for optional dependencies
 from intersection_zoo.env.config import IntersectionZooEnvConfig
-from intersection_zoo.env.task_context import PathTaskContext
+from intersection_zoo.env.task_context import DEMAND_VERSION, PathTaskContext
+from intersection_zoo.scenario_generation_wrapper import (
+    BusTimetableConfig,
+    ScenarioGenerationWrapper,
+    ScenarioGenerationWrapperWithBusTimetable,
+    VehicleAttributeConfig,
+)
 from intersection_zoo.sumo_adapter import generate_files
 
 import wandb
@@ -40,12 +46,6 @@ from morl_tsp.experiment.reproducibility import (
     build_run_provenance,
     provenance_summary,
     sha256_file,
-)
-from morl_tsp.experiment.scenario_generation import (
-    BusTimetableConfig,
-    ScenarioGenerationWrapper,
-    ScenarioGenerationWrapperWithBusTimetable,
-    VehicleAttributeConfig,
 )
 from morl_tsp.experiment.utils import deep_merge_dicts, to_plain_data
 
@@ -373,6 +373,7 @@ class BaseExperiment(ABC):
                 penetration_rate=self.sim_config.get("electric_penetration_rate", 0),
                 temperature_humidity="25_50", # type: ignore
                 electric_or_regular="REGULAR", # type: ignore
+                demand_version=int(self.sim_config.get("iz_demand_version", DEMAND_VERSION)),
             ) # type: ignore
 
             intzoo_config = IntersectionZooEnvConfig(
