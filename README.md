@@ -11,7 +11,7 @@ Commit `839500f` is the version of this paper. The current commit also simulates
 dataset ([10.5281/zenodo.25012857](https://doi.org/10.5281/zenodo.25012857)) of the paper:
 
 > **IZ-TSP100: An Offline Dataset for Traffic Signal Control with Bus Priority at 100 IntersectionZoo Intersections**  
-> Philip-Roman Adam, Manas Gowda, Alexander Horn and Stefanie Schmidtner  
+> Philip-Roman Adam, Alexander Horn, Manas Gowda and Stefanie Schmidtner  
 > arXiv: [10.48550/arXiv.XXXX.XXXXX](https://doi.org/10.48550/arXiv.XXXX.XXXXX)
 
 The code of the dataset is in `IZ_TSP100/` (see `IZ_TSP100/README.md`) and works with [iz-tsp100](https://github.com/urbanAIthi/iz-tsp100).
@@ -62,6 +62,7 @@ replay of its episodes (`IZ_TSP100/src/replay.py`). The episodes come from fixed
 MP-TSP and the per-intersection MORL policies at a 0.5 s step. With the unpacked dataset in `iz_tsp100/`:
 
 ```bash
+export SUMO_HOME=$(python -c "import sumo, os; print(os.path.dirname(sumo.__file__))")  # SUMO of the environment
 python -m IZ_TSP100.src.replay iz_tsp100 out/ --site atlanta/140 --arm mp_tsp_sp0p5 --route 6611
 python -m IZ_TSP100.src.replay iz_tsp100 out/ --site atlanta/140 --arm morlNg975_s5611 --route 6611 --weights 0.4 0.8
 ```
@@ -115,7 +116,7 @@ If you use the IZ-TSP100 code or data, please also cite the dataset paper and th
 
 ```bibtex
 @misc{adam2026iztsp100,
-  author        = {Adam, Philip-Roman and Gowda, Manas and Horn, Alexander and Schmidtner, Stefanie},
+  author        = {Adam, Philip-Roman and Horn, Alexander and Gowda, Manas and Schmidtner, Stefanie},
   title         = {{IZ-TSP100}: An Offline Dataset for Traffic Signal Control with Bus Priority at 100
                    {IntersectionZoo} Intersections},
   year          = {2026},
@@ -127,7 +128,7 @@ If you use the IZ-TSP100 code or data, please also cite the dataset paper and th
 @misc{adam2026iztsp100data,
   title     = {{IZ-TSP100}: An Offline Dataset for Traffic Signal Control with Bus Priority at 100
                {IntersectionZoo} Intersections},
-  author    = {Adam, Philip-Roman and Gowda, Manas and Horn, Alexander and Schmidtner, Stefanie},
+  author    = {Adam, Philip-Roman and Horn, Alexander and Gowda, Manas and Schmidtner, Stefanie},
   publisher = {Zenodo},
   version   = {1.0.0},
   year      = {2026},

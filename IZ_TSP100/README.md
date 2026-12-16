@@ -3,7 +3,7 @@
 Code of the IZ-TSP100 dataset:
 
 > **IZ-TSP100: An Offline Dataset for Traffic Signal Control with Bus Priority at 100 IntersectionZoo Intersections**  
-> Philip-Roman Adam, Manas Gowda, Alexander Horn and Stefanie Schmidtner
+> Philip-Roman Adam, Alexander Horn, Manas Gowda and Stefanie Schmidtner
 
 Data: [10.5281/zenodo.25012857](https://doi.org/10.5281/zenodo.25012857). Loader, checks and the corrected
 IntersectionZoo: [iz-tsp100](https://github.com/urbanAIthi/iz-tsp100). Run commands from the repository root.
@@ -19,6 +19,7 @@ Install `intersection_zoo` from iz-tsp100 as described in the main README, then,
 `iz_tsp100/`:
 
 ```bash
+export SUMO_HOME=$(uv run python -c "import sumo, os; print(os.path.dirname(sumo.__file__))")
 uv run python -m IZ_TSP100.src.replay iz_tsp100 out/ --site atlanta/140 --arm mp_tsp_sp0p5 --route 6611
 uv run python -m IZ_TSP100.src.replay iz_tsp100 out/ --site atlanta/140 --arm morlNg975_s5611 --route 6611 --weights 0.4 0.8
 ```

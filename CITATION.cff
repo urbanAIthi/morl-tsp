@@ -20,10 +20,10 @@ references:
     authors:
       - family-names: "Adam"
         given-names: "Philip-Roman"
-      - family-names: "Gowda"
-        given-names: "Manas"
       - family-names: "Horn"
         given-names: "Alexander"
+      - family-names: "Gowda"
+        given-names: "Manas"
       - family-names: "Schmidtner"
         given-names: "Stefanie"
     year: 2026
@@ -34,10 +34,10 @@ references:
     authors:
       - family-names: "Adam"
         given-names: "Philip-Roman"
-      - family-names: "Gowda"
-        given-names: "Manas"
       - family-names: "Horn"
         given-names: "Alexander"
+      - family-names: "Gowda"
+        given-names: "Manas"
       - family-names: "Schmidtner"
         given-names: "Stefanie"
     publisher:
