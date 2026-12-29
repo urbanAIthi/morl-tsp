@@ -42,10 +42,6 @@ class TrafficSignalMetrics(ABC):
     lane_to_vids:       dict[str, list[str]]
     lane_to_vids_car:   dict[str, list[str]]
     lane_to_vids_bus:   dict[str, list[str]]
-    #crossing_times
-    crossing_times:     dict[str, float]
-    crossing_times_car: dict[str, float]
-    crossing_times_bus: dict[str, float]
     # delays
     car_delays:     list[float]
     bus_delays:     list[float]
@@ -62,6 +58,9 @@ class TrafficSignalMetrics(ABC):
         self.vid_enter_time: dict[str,float | int] = {} #mapping vehicle id to the time that they enter the relevant range of the traffic light system
         self.vid_enter_exit_time:  dict[str,list[float | int]] = {}#mapping vehicle id to the time that they cross the traffic light system
         self.vid_enter_lane: dict[str, str] = {}  # vehicle id → lane at entry (for per-vehicle delay)
+        self.crossing_times:    dict[str, float] = {} #vehicle id to crossing time, filled when a vehicle leaves the range
+        self.crossing_times_car:dict[str, float] = {}
+        self.crossing_times_bus:dict[str, float] = {}
         pass
 
     '''
@@ -204,11 +203,14 @@ class TrafficSignalMetrics(ABC):
     '''
     Crossing time related functions
     '''
-    def _get_crossing_time(self)->dict[str,int | float]:
+    def _add_crossing_time(self, vid: str)->None:
         '''
-        return a dictionary mapping vehicle ids to the time it took them to cross the traffic light from the reward range
+        store the time it took a vehicle to cross the traffic light from the reward range
         '''
-        return {k:v[1]-v[0] for k,v in self.vid_enter_exit_time.items()} 
+        enter_time, exit_time = self.vid_enter_exit_time[vid]
+        self.crossing_times[vid] = exit_time - enter_time
+        crossing_times = self.crossing_times_bus if self.bus_prefix in vid.lower() else self.crossing_times_car
+        crossing_times[vid] = exit_time - enter_time
     
     def get_agg_crossing_time_info(self,
                                    by_vid: Literal["car", "bus"] | None = None

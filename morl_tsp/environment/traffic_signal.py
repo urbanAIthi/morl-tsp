@@ -259,9 +259,6 @@ class TrafficSignal(TrafficSignalMetrics):
         self.lane_to_vids_car:dict[str,list[str]] = {lane: [vid for vid in vids if self.bus_prefix not in vid.lower()] for lane, vids in self.lane_to_vids.items()}
         self.lane_to_vids_bus:dict[str,list[str]] = {lane: [vid for vid in vids if self.bus_prefix in vid.lower()] for lane, vids in self.lane_to_vids.items()}
         self._update_enter_time()
-        self.crossing_times:    dict[str, float] = self._get_crossing_time()
-        self.crossing_times_car:dict[str, float] = {vid:v for vid,v in self.crossing_times.items() if self.bus_prefix not in vid.lower()}
-        self.crossing_times_bus:dict[str, float] = {vid:v for vid,v in self.crossing_times.items() if self.bus_prefix in vid.lower()}
         #get delays and ppd
         self.car_delays:        list[float] = self.get_all_delays(vids=list(self.cars_in_state.keys()))
         self.bus_delays:        list[float] = self.get_all_delays(vids=list(self.buses_in_state.keys()))
@@ -297,6 +294,7 @@ class TrafficSignal(TrafficSignalMetrics):
 
         for vid in old_vids:
             self.vid_enter_exit_time[vid] = [self.vid_enter_time[vid],self.env.sim_step]
+            self._add_crossing_time(vid)
             del self.vid_enter_time[vid]
             
         for vid in new_vids:
